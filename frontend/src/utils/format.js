@@ -2,10 +2,12 @@ export function formatDate(value) {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  // Datas sem horário são interpretadas como UTC pelo JavaScript.
+  // Q-3: identifica datas de calendário no formato YYYY-MM-DD.
   const isCalendarDate = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  // Q-3: formata datas de calendário em UTC para preservar o dia recebido da API.
   return isCalendarDate
     ? date.toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+    // Q-3: aplica o fuso local aos valores que representam um instante.
     : date.toLocaleDateString('pt-BR');
 }
 

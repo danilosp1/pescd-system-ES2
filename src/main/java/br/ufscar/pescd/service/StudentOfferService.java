@@ -46,8 +46,7 @@ public class StudentOfferService {
             ReportRepository reportRepository,
             StatusChangeLogRepository statusChangeLogRepository,
             OfferApiMapper offerApiMapper,
-            SeaweedFsStorageService storageService
-    ) {
+            SeaweedFsStorageService storageService) {
         this.offerStudentRepository = offerStudentRepository;
         this.userRepository = userRepository;
         this.workPlanRepository = workPlanRepository;
@@ -83,13 +82,15 @@ public class StudentOfferService {
     }
 
     @Transactional
-    public StudentEnrollmentDetailsResponse submitWorkPlanForApi(Long offerStudentId, String username, WorkPlanForm form) {
+    public StudentEnrollmentDetailsResponse submitWorkPlanForApi(Long offerStudentId, String username,
+            WorkPlanForm form) {
         submitWorkPlan(offerStudentId, username, form);
         return getEnrollmentDetailsForApi(offerStudentId, username);
     }
 
     @Transactional
-    public StudentEnrollmentDetailsResponse submitDocumentationForApi(Long offerStudentId, String username, DocumentationForm form) {
+    public StudentEnrollmentDetailsResponse submitDocumentationForApi(Long offerStudentId, String username,
+            DocumentationForm form) {
         submitDocumentation(offerStudentId, username, form);
         return getEnrollmentDetailsForApi(offerStudentId, username);
     }
@@ -199,12 +200,22 @@ public class StudentOfferService {
         changeStatus(enrollment, StudentOfferStatus.DOCUMENTACAO_ENVIADA, "Documentação enviada");
     }
 
+    /**
+     * N-3: Envia (ou reenvia, após reprovação) o relatório final do aluno em PDF.
+     * Trava a inscrição contra envios concorrentes, valida oferta e status,
+     * substitui o arquivo com limpeza segura pós-transação e limpa a avaliação
+     * anterior.
+     */
     @Transactional
     public void submitReport(Long offerStudentId, String username, ReportForm form) {
+        // N-3: mutex pessimista que tranca a inscrição e confirma que ela pertence ao aluno.
         OfferStudent enrollment = requireStudentEnrollment(
                 offerStudentRepository.findForUpdateById(offerStudentId), username);
         requireOfferInProgress(enrollment);
+
+        // N-3: identifica o reenvio pelo status RELATORIO_REPROVADO.
         boolean resubmission = enrollment.getStatus() == StudentOfferStatus.RELATORIO_REPROVADO;
+        // N-3: exige plano aprovado quando for o primeiro envio.
         if (!resubmission) {
             requireStatus(enrollment, StudentOfferStatus.PLANO_APROVADO);
         }
@@ -212,44 +223,60 @@ public class StudentOfferService {
         byte[] content = readPdf(form.getFile());
 
         Report report = reportRepository.findByOfferStudent(enrollment).orElseGet(Report::new);
+        // N-3: guarda a referência do PDF anterior para a limpeza após a transação.
         String previousFid = report.getFileFid();
+        // N-3: armazena o novo PDF no SeaweedFS e obtém sua referência.
         String newFid = storageService.store(content, form.getFile().getOriginalFilename(),
                 form.getFile().getContentType());
+        // N-3: agenda a remoção de um dos PDFs conforme o resultado da transação.
         scheduleReportFileCleanup(previousFid, newFid);
 
         report.setOfferStudent(enrollment);
         report.setFrequency(form.getFrequency());
         report.setFileName(form.getFile().getOriginalFilename());
         report.setContentType(form.getFile().getContentType());
+        // N-3: aponta o relatório para o arquivo recém-armazenado.
         report.setFileFid(newFid);
+        // N-3: registra a data e a hora desta entrega.
         report.setSubmittedAt(LocalDateTime.now());
+        // N-3: limpa o parecer da versão anterior.
         report.setSupervisorParecer(null);
+        // N-3: limpa a frequência que o supervisor havia confirmado.
         report.setSupervisorFrequencia(null);
+        // N-3: limpa a sugestão de nota da versão anterior.
         report.setSupervisorNotaSugestao(null);
+        // N-3: limpa a data de aprovação para começar uma nova avaliação.
         report.setSupervisorApprovedAt(null);
         reportRepository.save(report);
 
+        // N-3: volta a Relatório enviado e diferencia envio e reenvio no histórico.
         changeStatus(enrollment, StudentOfferStatus.RELATORIO_ENVIADO,
                 resubmission ? "Relatório final reenviado" : "Relatório final enviado");
     }
 
+    // N-3: mantém o PDF anterior disponível até o banco confirmar a nova referência.
     private void scheduleReportFileCleanup(String previousFid, String newFid) {
+        // N-3: preserva o arquivo quando as duas referências apontam para o mesmo PDF.
         if (Objects.equals(previousFid, newFid)) {
             return;
         }
 
-        // O PDF anterior continua disponível até que o novo envio seja confirmado no banco.
+        // N-3: registra as ações de limpeza na transação atual.
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
+                // N-3: verifica se já havia um PDF, pois o primeiro envio pode não ter um.
                 if (previousFid != null) {
+                    // N-3: remove o PDF anterior após a confirmação do banco.
                     storageService.delete(previousFid);
                 }
             }
 
             @Override
             public void afterCompletion(int status) {
+                // N-3: verifica se o banco desfez a gravação da nova referência.
                 if (status == STATUS_ROLLED_BACK) {
+                    // N-3: remove o PDF novo para evitar um arquivo sem referência.
                     storageService.delete(newFid);
                 }
             }

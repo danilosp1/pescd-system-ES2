@@ -25,6 +25,7 @@ const secretaryView = {
   ],
 };
 
+// P-3: centraliza a tabela de histórico e conserva as colunas de cada perfil.
 export default function StatusHistory({ logs, variant = 'student' }) {
   const { columns, emptyMessage } = variant === 'secretary' ? secretaryView : studentView;
 

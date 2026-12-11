@@ -37,8 +37,7 @@ public class SupervisorProfessorService {
             WorkPlanRepository workPlanRepository,
             ReportRepository reportRepository,
             StatusChangeLogRepository statusChangeLogRepository,
-            OfferApiMapper offerApiMapper
-    ) {
+            OfferApiMapper offerApiMapper) {
         this.offerStudentRepository = offerStudentRepository;
         this.workPlanRepository = workPlanRepository;
         this.reportRepository = reportRepository;
@@ -53,8 +52,7 @@ public class SupervisorProfessorService {
     @Transactional(readOnly = true)
     public List<SupervisorDashboardDTO> getDashboard(User professor) {
 
-        List<OfferStudent> supervised =
-                offerStudentRepository.findBySupervisor(professor);
+        List<OfferStudent> supervised = offerStudentRepository.findBySupervisor(professor);
 
         Map<Offer, List<OfferStudent>> byOffer = supervised.stream()
                 .collect(Collectors.groupingBy(OfferStudent::getOffer));
@@ -63,8 +61,7 @@ public class SupervisorProfessorService {
                 .map(entry -> new SupervisorDashboardDTO(entry.getKey(), entry.getValue()))
                 .sorted(Comparator.comparing(
                         dto -> dto.getOffer().getSemester(),
-                        Comparator.reverseOrder()
-                ))
+                        Comparator.reverseOrder()))
                 .collect(Collectors.toList());
     }
 
@@ -91,6 +88,7 @@ public class SupervisorProfessorService {
                 professor);
     }
 
+    /** N-3: Valida se a inscrição existe e se o professor é o supervisor vinculado a ela. */
     private OfferStudent requireSupervisorEnrollment(Optional<OfferStudent> result, User professor) {
         OfferStudent os = result
                 .orElseThrow(() -> new IllegalArgumentException("Inscrição não encontrada."));
@@ -123,7 +121,7 @@ public class SupervisorProfessorService {
         if (os.getStatus() != StudentOfferStatus.PLANO_ENVIADO) {
             throw new IllegalArgumentException(
                     "Ação indisponível: o status atual é \""
-                    + os.getStatus().getDisplayName() + "\".");
+                            + os.getStatus().getDisplayName() + "\".");
         }
 
         WorkPlan plan = getWorkPlan(os);
@@ -139,8 +137,7 @@ public class SupervisorProfessorService {
             Long offerId,
             Long studentId,
             User professor,
-            ApprovePlanFormDTO form
-    ) {
+            ApprovePlanFormDTO form) {
         approvePlan(offerId, studentId, professor, form.getParecer());
         return offerApiMapper.toOfferStudentSummary(getEnrollmentForSupervisor(offerId, studentId, professor));
     }
@@ -186,32 +183,44 @@ public class SupervisorProfessorService {
             Long offerId,
             Long studentId,
             User professor,
-            ApproveReportFormDTO form
-    ) {
+            ApproveReportFormDTO form) {
         approveReport(offerId, studentId, professor, form);
         return offerApiMapper.toOfferStudentSummary(getEnrollmentForSupervisor(offerId, studentId, professor));
     }
 
+    // N-3: grava a decisão e a mudança de estado na mesma transação.
     @Transactional
-    public OfferStudentSummaryResponse rejectReport(
-            Long offerId, Long studentId, User professor, RejectReportFormDTO form
-    ) {
+    public OfferStudentSummaryResponse rejectReport(Long offerId, Long studentId, User professor,
+            RejectReportFormDTO form) {
+        // N-3: bloqueia a inscrição com mutex, verifica o supervisor e o estado do
+        // relatório.
         OfferStudent os = getPendingReportEnrollment(offerId, studentId, professor);
+        // N-3: só libera a devolução para correção enquanto a oferta está em andamento.
         if (os.getOffer().getStatus() != OfferStatus.EM_ANDAMENTO) {
             throw new IllegalArgumentException("Esta ação só é permitida em ofertas em andamento.");
         }
 
+        // N-3: busca a versão do relatório que está em avaliação.
         Report report = getReport(os);
+        // N-3: registra o motivo da devolução, aparando espaços nas extremidades.
         report.setSupervisorParecer(form.getParecer().strip());
+        // N-3: salva o parecer para que o aluno possa consultá-lo.
         reportRepository.save(report);
+        // N-3: registra a reprovação no histórico e libera o reenvio.
         changeStatus(os, StudentOfferStatus.RELATORIO_REPROVADO,
                 "Relatório reprovado pelo professor supervisor");
+        // N-3: devolve à API o resumo da inscrição com o status atualizado.
         return offerApiMapper.toOfferStudentSummary(os);
     }
 
     private OfferStudent getPendingReportEnrollment(Long offerId, Long studentId, User professor) {
+        // N-3: verifica se o professor é supervisor e guarda a inscrição validada em os
         OfferStudent os = requireSupervisorEnrollment(
-                offerStudentRepository.findForUpdateByOffer_IdAndStudent_Id(offerId, studentId), professor);
+                // N-3: busca a inscrição pelo ID da oferta e pelo ID do aluno
+                // N-3: pede ao PostgreSQL um bloqueio de escrita nessa linha até a transação
+                // terminar
+                offerStudentRepository.findForUpdateByOffer_IdAndStudent_Id(offerId, studentId),
+                professor);
         if (os.getStatus() != StudentOfferStatus.RELATORIO_ENVIADO) {
             throw new IllegalArgumentException(
                     "Ação indisponível: o status atual é \"" + os.getStatus().getDisplayName() + "\".");
